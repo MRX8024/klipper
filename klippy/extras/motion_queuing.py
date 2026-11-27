@@ -35,6 +35,8 @@ class PrinterMotionQueuing:
         self.syncemitter_to_name = {}
         self.steppersyncs = []
         self.steppersyncmgr_gen_steps = ffi_lib.steppersyncmgr_gen_steps
+        self.steppersync_set_time = ffi_lib.steppersync_set_time
+        self.pending_set_times = []
         # History expiration
         self.clear_history_time = 0.
         # Flush notification callbacks
@@ -100,10 +102,10 @@ class PrinterMotionQueuing:
     def stats(self, eventtime):
         # Globally calibrate mcu clocks (and step generation clocks)
         sync_time = self.last_step_gen_time
-        ffi_main, ffi_lib = chelper.get_ffi()
+        self.pending_set_times = []
         for mcu, ss in self.steppersyncs:
             offset, freq = mcu.calibrate_clock(sync_time, eventtime)
-            ffi_lib.steppersync_set_time(ss, offset, freq)
+            self.pending_set_times.append((ss, offset, freq))
         # Calculate history expiration
         est_print_time = self.mcu.estimated_print_time(eventtime)
         self.clear_history_time = max(0., est_print_time - MOVE_HISTORY_EXPIRE)
@@ -153,6 +155,10 @@ class PrinterMotionQueuing:
         clear_history_time = self.clear_history_time
         if not self.can_pause:
             clear_history_time = max(0., trapq_free_time - MOVE_HISTORY_EXPIRE)
+        # Update step generation clocks
+        for ss, offset, freq in self.pending_set_times:
+            self.steppersync_set_time(ss, offset, freq)
+        self.pending_set_times = []
         # Generate stepper movement and transmit
         ret = self.steppersyncmgr_gen_steps(self.steppersyncmgr, flush_time,
                                             step_gen_time, clear_history_time)
