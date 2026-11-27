@@ -44,6 +44,7 @@ struct syncemitter {
     double bg_gen_steps_time;
     uint64_t bg_flush_clock, bg_clear_history_clock;
     int32_t bg_result;
+    double last_commanded_pos;
 };
 
 // Return this emitters 'struct stepcompress' (or NULL if not allocated)
@@ -59,6 +60,9 @@ syncemitter_set_stepper_kinematics(struct syncemitter *se
                                    , struct stepper_kinematics *sk)
 {
     se->sk = sk;
+    pthread_mutex_lock(&se->lock);
+    se->last_commanded_pos = sk ? sk->commanded_pos : 0.;
+    pthread_mutex_unlock(&se->lock);
 }
 
 // Report current stepper_kinematics
@@ -66,6 +70,26 @@ struct stepper_kinematics * __visible
 syncemitter_get_stepper_kinematics(struct syncemitter *se)
 {
     return se->sk;
+}
+
+// Set the stepper position from a cartesian coordinate
+void __visible
+syncemitter_set_position(struct syncemitter *se, double x, double y, double z)
+{
+    itersolve_set_position(se->sk, x, y, z);
+    pthread_mutex_lock(&se->lock);
+    se->last_commanded_pos = se->sk->commanded_pos;
+    pthread_mutex_unlock(&se->lock);
+}
+
+// Report the stepper position after the last step generation
+double __visible
+syncemitter_get_last_commanded_pos(struct syncemitter *se)
+{
+    pthread_mutex_lock(&se->lock);
+    double pos = se->last_commanded_pos;
+    pthread_mutex_unlock(&se->lock);
+    return pos;
 }
 
 // Queue an mcu command that will consume space in the mcu move queue
@@ -89,6 +113,7 @@ se_generate_steps(struct syncemitter *se)
     uint64_t clear_history_clock = se->bg_clear_history_clock;
     // Generate steps
     int32_t ret = itersolve_generate_steps(se->sk, se->sc, gen_steps_time);
+    se->last_commanded_pos = se->sk->commanded_pos;
     if (ret)
         return ret;
     // Flush steps

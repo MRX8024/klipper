@@ -266,17 +266,11 @@ itersolve_calc_position_from_coord(struct stepper_kinematics *sk
     return sk->calc_position_cb(sk, &m, 500.);
 }
 
-void __visible
+void
 itersolve_set_position(struct stepper_kinematics *sk
                        , double x, double y, double z)
 {
     sk->commanded_pos = itersolve_calc_position_from_coord(sk, x, y, z);
-}
-
-double __visible
-itersolve_get_commanded_pos(struct stepper_kinematics *sk)
-{
-    return sk->commanded_pos;
 }
 
 double __visible

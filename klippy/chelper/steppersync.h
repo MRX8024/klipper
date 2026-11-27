@@ -9,6 +9,9 @@ void syncemitter_set_stepper_kinematics(struct syncemitter *se
                                         , struct stepper_kinematics *sk);
 struct stepper_kinematics *syncemitter_get_stepper_kinematics(
     struct syncemitter *se);
+void syncemitter_set_position(struct syncemitter *se
+                              , double x, double y, double z);
+double syncemitter_get_last_commanded_pos(struct syncemitter *se);
 void syncemitter_queue_msg(struct syncemitter *se, uint64_t req_clock
                            , uint32_t *data, int len);
 

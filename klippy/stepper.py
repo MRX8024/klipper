@@ -157,13 +157,13 @@ class MCU_stepper:
             self._stepper_kinematics, coord[0], coord[1], coord[2])
     def set_position(self, coord):
         mcu_pos = self.get_mcu_position()
-        sk = self._stepper_kinematics
         ffi_main, ffi_lib = chelper.get_ffi()
-        ffi_lib.itersolve_set_position(sk, coord[0], coord[1], coord[2])
+        ffi_lib.syncemitter_set_position(self._syncemitter,
+                                         coord[0], coord[1], coord[2])
         self._set_mcu_position(mcu_pos)
     def get_commanded_position(self):
         ffi_main, ffi_lib = chelper.get_ffi()
-        return ffi_lib.itersolve_get_commanded_pos(self._stepper_kinematics)
+        return ffi_lib.syncemitter_get_last_commanded_pos(self._syncemitter)
     def get_mcu_position(self, cmd_pos=None):
         if cmd_pos is None:
             cmd_pos = self.get_commanded_position()
