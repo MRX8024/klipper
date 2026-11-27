@@ -21,6 +21,7 @@ class ExtruderStepper:
                                        ffi_lib.extruder_stepper_free)
         self.stepper.set_stepper_kinematics(self.sk_extruder)
         self.motion_queue = None
+        self.pending_pa_updates = []
         # Register commands
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
@@ -39,6 +40,8 @@ class ExtruderStepper:
                                    self.name, self.cmd_SYNC_EXTRUDER_MOTION,
                                    desc=self.cmd_SYNC_EXTRUDER_MOTION_help)
     def _handle_connect(self):
+        motion_queuing = self.printer.lookup_object('motion_queuing')
+        motion_queuing.register_flush_callback(self._flush_pa_updates)
         self._set_pressure_advance(self.config_pa, self.config_smooth_time)
     def get_status(self, eventtime):
         return {'pressure_advance': self.pressure_advance,
@@ -82,10 +85,18 @@ class ExtruderStepper:
             motion_queuing.check_step_generation_scan_windows()
         else:
             toolhead.register_lookahead_callback(
-                lambda print_time: espa(self.sk_extruder, print_time,
-                                        pressure_advance, new_smooth_time))
+                lambda print_time: self.pending_pa_updates.append(
+                    (print_time, pressure_advance, new_smooth_time)))
         self.pressure_advance = pressure_advance
         self.pressure_advance_smooth_time = smooth_time
+    def _flush_pa_updates(self, must_flush_time, max_step_gen_time):
+        if not self.pending_pa_updates:
+            return
+        ffi_main, ffi_lib = chelper.get_ffi()
+        espa = ffi_lib.extruder_set_pressure_advance
+        for print_time, pa, smooth_time in self.pending_pa_updates:
+            espa(self.sk_extruder, print_time, pa, smooth_time)
+        self.pending_pa_updates = []
     cmd_SET_PRESSURE_ADVANCE_help = "Set pressure advance parameters"
     def cmd_default_SET_PRESSURE_ADVANCE(self, gcmd):
         extruder = self.printer.lookup_object('toolhead').get_extruder()
