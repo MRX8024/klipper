@@ -21,7 +21,7 @@ struct move {
 };
 
 struct trapq {
-    struct list_head moves, history;
+    struct list_head moves, history, upcoming;
 };
 
 struct pull_move {
