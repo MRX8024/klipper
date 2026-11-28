@@ -142,10 +142,17 @@ check_active(struct stepper_kinematics *sk, struct move *m)
             || (af & AF_Z && m->axes_r.z != 0.));
 }
 
+// Initialize the common stepper_kinematics fields
+void
+itersolve_init(struct stepper_kinematics *sk)
+{
+    pthread_mutex_init(&sk->lock, NULL);
+}
+
 // Generate step times for a range of moves on the trapq
-int32_t
-itersolve_generate_steps(struct stepper_kinematics *sk, struct stepcompress *sc
-                         , struct list_head *moves, double flush_time)
+static int32_t
+generate_steps(struct stepper_kinematics *sk, struct stepcompress *sc
+               , struct list_head *moves, double flush_time)
 {
     double last_flush_time = sk->last_flush_time;
     sk->last_flush_time = flush_time;
@@ -211,10 +218,20 @@ itersolve_generate_steps(struct stepper_kinematics *sk, struct stepcompress *sc
     }
 }
 
+int32_t
+itersolve_generate_steps(struct stepper_kinematics *sk, struct stepcompress *sc
+                         , struct list_head *moves, double flush_time)
+{
+    pthread_mutex_lock(&sk->lock);
+    int32_t ret = generate_steps(sk, sc, moves, flush_time);
+    pthread_mutex_unlock(&sk->lock);
+    return ret;
+}
+
 // Check if the given stepper is likely to be active in the given time range
-double
-itersolve_check_active(struct stepper_kinematics *sk, struct list_head *moves
-                       , double flush_time)
+static double
+check_active_range(struct stepper_kinematics *sk, struct list_head *moves
+                   , double flush_time)
 {
     struct move *m = list_first_entry(moves, struct move, node);
     while (sk->last_flush_time >= m->print_time + m->move_t)
@@ -228,24 +245,39 @@ itersolve_check_active(struct stepper_kinematics *sk, struct list_head *moves
     }
 }
 
+double
+itersolve_check_active(struct stepper_kinematics *sk, struct list_head *moves
+                       , double flush_time)
+{
+    pthread_mutex_lock(&sk->lock);
+    double ret = check_active_range(sk, moves, flush_time);
+    pthread_mutex_unlock(&sk->lock);
+    return ret;
+}
+
 // Report if the given stepper is registered for the given axis
 int32_t __visible
 itersolve_is_active_axis(struct stepper_kinematics *sk, char axis)
 {
     if (axis < 'x' || axis > 'z')
         return 0;
-    return (sk->active_flags & (AF_X << (axis - 'x'))) != 0;
+    pthread_mutex_lock(&sk->lock);
+    int32_t ret = (sk->active_flags & (AF_X << (axis - 'x'))) != 0;
+    pthread_mutex_unlock(&sk->lock);
+    return ret;
 }
 
 void
 itersolve_set_step_dist(struct stepper_kinematics *sk, double step_dist)
 {
+    pthread_mutex_lock(&sk->lock);
     sk->step_dist = step_dist;
+    pthread_mutex_unlock(&sk->lock);
 }
 
-double __visible
-itersolve_calc_position_from_coord(struct stepper_kinematics *sk
-                                   , double x, double y, double z)
+static double
+calc_position_from_coord(struct stepper_kinematics *sk
+                         , double x, double y, double z)
 {
     struct move m;
     memset(&m, 0, sizeof(m));
@@ -256,21 +288,48 @@ itersolve_calc_position_from_coord(struct stepper_kinematics *sk
     return sk->calc_position_cb(sk, &m, 500.);
 }
 
+double __visible
+itersolve_calc_position_from_coord(struct stepper_kinematics *sk
+                                   , double x, double y, double z)
+{
+    pthread_mutex_lock(&sk->lock);
+    double pos = calc_position_from_coord(sk, x, y, z);
+    pthread_mutex_unlock(&sk->lock);
+    return pos;
+}
+
 void
 itersolve_set_position(struct stepper_kinematics *sk
                        , double x, double y, double z)
 {
-    sk->commanded_pos = itersolve_calc_position_from_coord(sk, x, y, z);
+    pthread_mutex_lock(&sk->lock);
+    sk->commanded_pos = calc_position_from_coord(sk, x, y, z);
+    pthread_mutex_unlock(&sk->lock);
+}
+
+double
+itersolve_get_commanded_pos(struct stepper_kinematics *sk)
+{
+    pthread_mutex_lock(&sk->lock);
+    double pos = sk->commanded_pos;
+    pthread_mutex_unlock(&sk->lock);
+    return pos;
 }
 
 double __visible
 itersolve_get_gen_steps_pre_active(struct stepper_kinematics *sk)
 {
-    return sk->gen_steps_pre_active;
+    pthread_mutex_lock(&sk->lock);
+    double ret = sk->gen_steps_pre_active;
+    pthread_mutex_unlock(&sk->lock);
+    return ret;
 }
 
 double __visible
 itersolve_get_gen_steps_post_active(struct stepper_kinematics *sk)
 {
-    return sk->gen_steps_post_active;
+    pthread_mutex_lock(&sk->lock);
+    double ret = sk->gen_steps_post_active;
+    pthread_mutex_unlock(&sk->lock);
+    return ret;
 }

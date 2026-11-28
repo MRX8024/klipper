@@ -37,6 +37,7 @@ cartesian_stepper_alloc(char axis)
 {
     struct stepper_kinematics *sk = malloc(sizeof(*sk));
     memset(sk, 0, sizeof(*sk));
+    itersolve_init(sk);
     if (axis == 'x') {
         sk->calc_position_cb = cart_stepper_x_calc_position;
         sk->active_flags = AF_X;

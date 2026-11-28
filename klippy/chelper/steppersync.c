@@ -61,8 +61,9 @@ syncemitter_set_stepper_kinematics(struct syncemitter *se
                                    , struct stepper_kinematics *sk)
 {
     se->sk = sk;
+    double pos = sk ? itersolve_get_commanded_pos(sk) : 0.;
     pthread_mutex_lock(&se->lock);
-    se->last_commanded_pos = sk ? sk->commanded_pos : 0.;
+    se->last_commanded_pos = pos;
     pthread_mutex_unlock(&se->lock);
 }
 
@@ -105,8 +106,9 @@ void __visible
 syncemitter_set_position(struct syncemitter *se, double x, double y, double z)
 {
     itersolve_set_position(se->sk, x, y, z);
+    double pos = itersolve_get_commanded_pos(se->sk);
     pthread_mutex_lock(&se->lock);
-    se->last_commanded_pos = se->sk->commanded_pos;
+    se->last_commanded_pos = pos;
     pthread_mutex_unlock(&se->lock);
 }
 
@@ -143,7 +145,7 @@ se_generate_steps(struct syncemitter *se)
     struct list_head *moves = se->tq ? &se->tq->moves : NULL;
     int32_t ret = itersolve_generate_steps(se->sk, se->sc, moves
                                            , gen_steps_time);
-    se->last_commanded_pos = se->sk->commanded_pos;
+    se->last_commanded_pos = itersolve_get_commanded_pos(se->sk);
     if (ret)
         return ret;
     // Flush steps

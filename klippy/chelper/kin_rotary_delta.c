@@ -61,6 +61,7 @@ rotary_delta_stepper_alloc(double shoulder_radius, double shoulder_height
 {
     struct rotary_stepper *rs = malloc(sizeof(*rs));
     memset(rs, 0, sizeof(*rs));
+    itersolve_init(&rs->sk);
     rs->cos = cos(angle);
     rs->sin = sin(angle);
     rs->shoulder_radius = shoulder_radius;

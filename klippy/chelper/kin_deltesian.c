@@ -33,6 +33,7 @@ deltesian_stepper_alloc(double arm2, double arm_x)
 {
     struct deltesian_stepper *ds = malloc(sizeof(*ds));
     memset(ds, 0, sizeof(*ds));
+    itersolve_init(&ds->sk);
     ds->arm2 = arm2;
     ds->arm_x = arm_x;
     ds->sk.calc_position_cb = deltesian_stepper_calc_position;

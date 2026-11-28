@@ -31,6 +31,7 @@ corexz_stepper_alloc(char type)
 {
     struct stepper_kinematics *sk = malloc(sizeof(*sk));
     memset(sk, 0, sizeof(*sk));
+    itersolve_init(sk);
     if (type == '+')
         sk->calc_position_cb = corexz_stepper_plus_calc_position;
     else if (type == '-')

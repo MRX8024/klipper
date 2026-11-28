@@ -39,14 +39,16 @@ dual_carriage_set_sk(struct stepper_kinematics *sk
 {
     struct dual_carriage_stepper *dc = container_of(
             sk, struct dual_carriage_stepper, sk);
+    pthread_mutex_lock(&sk->lock);
     dc->sk.calc_position_cb = dual_carriage_calc_position;
     dc->sk.active_flags = orig_sk->active_flags;
     dc->orig_sk = orig_sk;
+    pthread_mutex_unlock(&sk->lock);
 }
 
-int __visible
-dual_carriage_set_transform(struct stepper_kinematics *sk, char axis
-                            , double scale, double offs)
+static int
+set_transform(struct stepper_kinematics *sk, char axis
+              , double scale, double offs)
 {
     struct dual_carriage_stepper *dc = container_of(
             sk, struct dual_carriage_stepper, sk);
@@ -71,11 +73,22 @@ dual_carriage_set_transform(struct stepper_kinematics *sk, char axis
     return -1;
 }
 
+int __visible
+dual_carriage_set_transform(struct stepper_kinematics *sk, char axis
+                            , double scale, double offs)
+{
+    pthread_mutex_lock(&sk->lock);
+    int ret = set_transform(sk, axis, scale, offs);
+    pthread_mutex_unlock(&sk->lock);
+    return ret;
+}
+
 struct stepper_kinematics * __visible
 dual_carriage_alloc(void)
 {
     struct dual_carriage_stepper *dc = malloc(sizeof(*dc));
     memset(dc, 0, sizeof(*dc));
+    itersolve_init(&dc->sk);
     dc->m.move_t = 2. * DUMMY_T;
     dc->x_scale = dc->y_scale = 1.0;
     return &dc->sk;

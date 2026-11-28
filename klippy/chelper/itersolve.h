@@ -1,6 +1,7 @@
 #ifndef ITERSOLVE_H
 #define ITERSOLVE_H
 
+#include <pthread.h> // pthread_mutex_t
 #include <stdint.h> // int32_t
 
 enum {
@@ -12,7 +13,10 @@ struct move;
 typedef double (*sk_calc_callback)(struct stepper_kinematics *sk, struct move *m
                                    , double move_time);
 typedef void (*sk_post_callback)(struct stepper_kinematics *sk);
+// The lock protects all fields, a wrapped orig_sk is only changed after
+// a full step generation flush
 struct stepper_kinematics {
+    pthread_mutex_t lock;
     double step_dist, commanded_pos;
 
     double last_flush_time, last_move_time;
@@ -23,6 +27,7 @@ struct stepper_kinematics {
     sk_post_callback post_cb;
 };
 
+void itersolve_init(struct stepper_kinematics *sk);
 struct stepcompress;
 struct list_head;
 int32_t itersolve_generate_steps(struct stepper_kinematics *sk
@@ -36,6 +41,7 @@ double itersolve_calc_position_from_coord(struct stepper_kinematics *sk
                                           , double x, double y, double z);
 void itersolve_set_position(struct stepper_kinematics *sk
                             , double x, double y, double z);
+double itersolve_get_commanded_pos(struct stepper_kinematics *sk);
 double itersolve_get_gen_steps_pre_active(struct stepper_kinematics *sk);
 double itersolve_get_gen_steps_post_active(struct stepper_kinematics *sk);
 

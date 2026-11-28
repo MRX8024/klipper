@@ -227,6 +227,7 @@ void __visible
 input_shaper_update_sk(struct stepper_kinematics *sk)
 {
     struct input_shaper *is = container_of(sk, struct input_shaper, sk);
+    pthread_mutex_lock(&sk->lock);
     int kin_flags = is->orig_sk->active_flags & (AF_X | AF_Y | AF_Z);
     if (kin_flags == AF_X)
         is->sk.calc_position_cb = shaper_x_calc_position;
@@ -238,11 +239,11 @@ input_shaper_update_sk(struct stepper_kinematics *sk)
         is->sk.calc_position_cb = shaper_xyz_calc_position;
     is->sk.active_flags = is->orig_sk->active_flags;
     shaper_note_generation_time(is);
+    pthread_mutex_unlock(&sk->lock);
 }
 
-int __visible
-input_shaper_set_sk(struct stepper_kinematics *sk
-                    , struct stepper_kinematics *orig_sk)
+static int
+set_sk(struct stepper_kinematics *sk, struct stepper_kinematics *orig_sk)
 {
     struct input_shaper *is = container_of(sk, struct input_shaper, sk);
     if (orig_sk->active_flags == AF_X)
@@ -267,6 +268,16 @@ input_shaper_set_sk(struct stepper_kinematics *sk
 }
 
 int __visible
+input_shaper_set_sk(struct stepper_kinematics *sk
+                    , struct stepper_kinematics *orig_sk)
+{
+    pthread_mutex_lock(&sk->lock);
+    int ret = set_sk(sk, orig_sk);
+    pthread_mutex_unlock(&sk->lock);
+    return ret;
+}
+
+int __visible
 input_shaper_set_shaper_params(struct stepper_kinematics *sk, char axis
                                , int n, double a[], double t[])
 {
@@ -276,11 +287,13 @@ input_shaper_set_shaper_params(struct stepper_kinematics *sk, char axis
     struct input_shaper *is = container_of(sk, struct input_shaper, sk);
     struct shaper_pulses *sp = &is->sp[axis_ind];
     int status = 0;
+    pthread_mutex_lock(&sk->lock);
     // Ignore input shaper update if the axis is not active
     if (is->orig_sk->active_flags & KIN_FLAGS[axis_ind]) {
         status = init_shaper(n, a, t, sp);
         shaper_note_generation_time(is);
     }
+    pthread_mutex_unlock(&sk->lock);
     return status;
 }
 
@@ -289,6 +302,7 @@ input_shaper_alloc(void)
 {
     struct input_shaper *is = malloc(sizeof(*is));
     memset(is, 0, sizeof(*is));
+    itersolve_init(&is->sk);
     is->m.move_t = 2. * DUMMY_T;
     return &is->sk;
 }

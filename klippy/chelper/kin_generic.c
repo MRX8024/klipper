@@ -32,6 +32,7 @@ generic_cartesian_stepper_set_coeffs(struct stepper_kinematics *sk
 {
     struct generic_cartesian_stepper *cs = container_of(
             sk, struct generic_cartesian_stepper, sk);
+    pthread_mutex_lock(&sk->lock);
     cs->a.x = a_x;
     cs->a.y = a_y;
     cs->a.z = a_z;
@@ -39,6 +40,7 @@ generic_cartesian_stepper_set_coeffs(struct stepper_kinematics *sk
     if (a_x) cs->sk.active_flags |= AF_X;
     if (a_y) cs->sk.active_flags |= AF_Y;
     if (a_z) cs->sk.active_flags |= AF_Z;
+    pthread_mutex_unlock(&sk->lock);
 }
 
 struct stepper_kinematics * __visible
@@ -46,6 +48,7 @@ generic_cartesian_stepper_alloc(double a_x, double a_y, double a_z)
 {
     struct generic_cartesian_stepper *cs = malloc(sizeof(*cs));
     memset(cs, 0, sizeof(*cs));
+    itersolve_init(&cs->sk);
     cs->sk.calc_position_cb = generic_cartesian_stepper_calc_position;
     generic_cartesian_stepper_set_coeffs(&cs->sk, a_x, a_y, a_z);
     return &cs->sk;

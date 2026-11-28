@@ -135,9 +135,9 @@ extruder_calc_position(struct stepper_kinematics *sk, struct move *m
     return m->start_pos.x + area * es->inv_half_smooth_time2;
 }
 
-void __visible
-extruder_set_pressure_advance(struct stepper_kinematics *sk, double print_time
-                              , double pressure_advance, double smooth_time)
+static void
+set_pressure_advance(struct stepper_kinematics *sk, double print_time
+                     , double pressure_advance, double smooth_time)
 {
     struct extruder_stepper *es = container_of(sk, struct extruder_stepper, sk);
     double hst = smooth_time * .5, old_hst = es->half_smooth_time;
@@ -173,11 +173,21 @@ extruder_set_pressure_advance(struct stepper_kinematics *sk, double print_time
     list_add_tail(&pa->node, &es->pa_list);
 }
 
+void __visible
+extruder_set_pressure_advance(struct stepper_kinematics *sk, double print_time
+                              , double pressure_advance, double smooth_time)
+{
+    pthread_mutex_lock(&sk->lock);
+    set_pressure_advance(sk, print_time, pressure_advance, smooth_time);
+    pthread_mutex_unlock(&sk->lock);
+}
+
 struct stepper_kinematics * __visible
 extruder_stepper_alloc(void)
 {
     struct extruder_stepper *es = malloc(sizeof(*es));
     memset(es, 0, sizeof(*es));
+    itersolve_init(&es->sk);
     es->sk.calc_position_cb = extruder_calc_position;
     es->sk.active_flags = AF_X;
     list_init(&es->pa_list);
@@ -197,5 +207,6 @@ extruder_stepper_free(struct stepper_kinematics *sk)
         list_del(&pa->node);
         free(pa);
     }
+    pthread_mutex_destroy(&sk->lock);
     free(sk);
 }
