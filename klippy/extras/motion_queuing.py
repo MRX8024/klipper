@@ -131,7 +131,7 @@ class PrinterMotionQueuing:
             sk = ffi_lib.syncemitter_get_stepper_kinematics(se)
             if sk == ffi_main.NULL:
                 continue
-            trapq = ffi_lib.itersolve_get_trapq(sk)
+            trapq = ffi_lib.syncemitter_get_trapq(se)
             if trapq == ffi_main.NULL:
                 continue
             pre_active = ffi_lib.itersolve_get_gen_steps_pre_active(sk)

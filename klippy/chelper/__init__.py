@@ -58,6 +58,10 @@ defs_steppersync = """
         , struct stepper_kinematics *sk);
     struct stepper_kinematics *syncemitter_get_stepper_kinematics(
         struct syncemitter *se);
+    void syncemitter_set_trapq(struct syncemitter *se, struct trapq *tq
+        , double step_dist);
+    struct trapq *syncemitter_get_trapq(struct syncemitter *se);
+    double syncemitter_check_active(struct syncemitter *se, double flush_time);
     void syncemitter_set_position(struct syncemitter *se
         , double x, double y, double z);
     double syncemitter_get_last_commanded_pos(struct syncemitter *se);
@@ -78,12 +82,7 @@ defs_steppersync = """
 """
 
 defs_itersolve = """
-    double itersolve_check_active(struct stepper_kinematics *sk
-        , double flush_time);
     int32_t itersolve_is_active_axis(struct stepper_kinematics *sk, char axis);
-    void itersolve_set_trapq(struct stepper_kinematics *sk, struct trapq *tq
-        , double step_dist);
-    struct trapq *itersolve_get_trapq(struct stepper_kinematics *sk);
     double itersolve_calc_position_from_coord(struct stepper_kinematics *sk
         , double x, double y, double z);
     double itersolve_get_gen_steps_pre_active(struct stepper_kinematics *sk);

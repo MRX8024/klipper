@@ -9,6 +9,11 @@ void syncemitter_set_stepper_kinematics(struct syncemitter *se
                                         , struct stepper_kinematics *sk);
 struct stepper_kinematics *syncemitter_get_stepper_kinematics(
     struct syncemitter *se);
+struct trapq;
+void syncemitter_set_trapq(struct syncemitter *se, struct trapq *tq
+                           , double step_dist);
+struct trapq *syncemitter_get_trapq(struct syncemitter *se);
+double syncemitter_check_active(struct syncemitter *se, double flush_time);
 void syncemitter_set_position(struct syncemitter *se
                               , double x, double y, double z);
 double syncemitter_get_last_commanded_pos(struct syncemitter *se);

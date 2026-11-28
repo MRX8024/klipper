@@ -36,6 +36,7 @@ struct syncemitter {
     // Thread for step generation
     struct stepcompress *sc;
     struct stepper_kinematics *sk;
+    struct trapq *tq;
     char name[16];
     pthread_t tid;
     pthread_mutex_t lock; // protects variables below
@@ -70,6 +71,33 @@ struct stepper_kinematics * __visible
 syncemitter_get_stepper_kinematics(struct syncemitter *se)
 {
     return se->sk;
+}
+
+// Set the trapq used for step generation
+void __visible
+syncemitter_set_trapq(struct syncemitter *se, struct trapq *tq
+                      , double step_dist)
+{
+    se->tq = tq;
+    if (se->sk)
+        itersolve_set_step_dist(se->sk, step_dist);
+}
+
+// Report current trapq
+struct trapq * __visible
+syncemitter_get_trapq(struct syncemitter *se)
+{
+    return se->tq;
+}
+
+// Check if the stepper is likely to be active before the given time
+double __visible
+syncemitter_check_active(struct syncemitter *se, double flush_time)
+{
+    if (!se->sk || !se->tq)
+        return 0.;
+    trapq_check_sentinels(se->tq);
+    return itersolve_check_active(se->sk, &se->tq->moves, flush_time);
 }
 
 // Set the stepper position from a cartesian coordinate
@@ -112,7 +140,9 @@ se_generate_steps(struct syncemitter *se)
     uint64_t flush_clock = se->bg_flush_clock;
     uint64_t clear_history_clock = se->bg_clear_history_clock;
     // Generate steps
-    int32_t ret = itersolve_generate_steps(se->sk, se->sc, gen_steps_time);
+    struct list_head *moves = se->tq ? &se->tq->moves : NULL;
+    int32_t ret = itersolve_generate_steps(se->sk, se->sc, moves
+                                           , gen_steps_time);
     se->last_commanded_pos = se->sk->commanded_pos;
     if (ret)
         return ret;
@@ -427,11 +457,8 @@ steppersyncmgr_gen_steps(struct steppersyncmgr *ssm, double flush_time
     list_for_each_entry(ss, &ssm->ss_list, ssm_node) {
         struct syncemitter *se;
         list_for_each_entry(se, &ss->se_list, ss_node) {
-            if (!se->sc || !se->sk)
-                continue;
-            struct trapq *tq = itersolve_get_trapq(se->sk);
-            if (tq)
-                trapq_check_sentinels(tq);
+            if (se->sc && se->sk && se->tq)
+                trapq_check_sentinels(se->tq);
         }
     }
     // Start step generation threads

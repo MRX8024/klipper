@@ -51,7 +51,7 @@ class MCU_stepper:
             self._syncemitter)
         ffi_lib.stepcompress_set_invert_sdir(self._stepqueue, self._invert_dir)
         self._stepper_kinematics = None
-        self._itersolve_check_active = ffi_lib.itersolve_check_active
+        self._syncemitter_check_active = ffi_lib.syncemitter_check_active
         self._trapq = ffi_main.NULL
         printer.register_event_handler('klippy:connect',
                                        self._query_mcu_position)
@@ -231,8 +231,7 @@ class MCU_stepper:
         ffi_main, ffi_lib = chelper.get_ffi()
         if tq is None:
             tq = ffi_main.NULL
-        ffi_lib.itersolve_set_trapq(self._stepper_kinematics,
-                                    tq, self._step_dist)
+        ffi_lib.syncemitter_set_trapq(self._syncemitter, tq, self._step_dist)
         old_tq = self._trapq
         self._trapq = tq
         return old_tq
@@ -243,8 +242,8 @@ class MCU_stepper:
             motion_queuing = printer.lookup_object('motion_queuing')
             motion_queuing.register_flush_callback(self._check_active)
     def _check_active(self, must_flush_time, max_step_gen_time):
-        sk = self._stepper_kinematics
-        ret = self._itersolve_check_active(sk, max_step_gen_time)
+        ret = self._syncemitter_check_active(self._syncemitter,
+                                             max_step_gen_time)
         if not ret:
             # Stepper motor still not active
             return

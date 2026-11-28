@@ -145,13 +145,13 @@ check_active(struct stepper_kinematics *sk, struct move *m)
 // Generate step times for a range of moves on the trapq
 int32_t
 itersolve_generate_steps(struct stepper_kinematics *sk, struct stepcompress *sc
-                         , double flush_time)
+                         , struct list_head *moves, double flush_time)
 {
     double last_flush_time = sk->last_flush_time;
     sk->last_flush_time = flush_time;
-    if (!sk->tq)
+    if (!moves)
         return 0;
-    struct move *m = list_first_entry(&sk->tq->moves, struct move, node);
+    struct move *m = list_first_entry(moves, struct move, node);
     while (last_flush_time >= m->print_time + m->move_t)
         m = list_next_entry(m, node);
     double force_steps_time = sk->last_move_time + sk->gen_steps_post_active;
@@ -212,13 +212,11 @@ itersolve_generate_steps(struct stepper_kinematics *sk, struct stepcompress *sc
 }
 
 // Check if the given stepper is likely to be active in the given time range
-double __visible
-itersolve_check_active(struct stepper_kinematics *sk, double flush_time)
+double
+itersolve_check_active(struct stepper_kinematics *sk, struct list_head *moves
+                       , double flush_time)
 {
-    if (!sk->tq)
-        return 0.;
-    trapq_check_sentinels(sk->tq);
-    struct move *m = list_first_entry(&sk->tq->moves, struct move, node);
+    struct move *m = list_first_entry(moves, struct move, node);
     while (sk->last_flush_time >= m->print_time + m->move_t)
         m = list_next_entry(m, node);
     for (;;) {
@@ -239,18 +237,10 @@ itersolve_is_active_axis(struct stepper_kinematics *sk, char axis)
     return (sk->active_flags & (AF_X << (axis - 'x'))) != 0;
 }
 
-void __visible
-itersolve_set_trapq(struct stepper_kinematics *sk, struct trapq *tq
-                    , double step_dist)
+void
+itersolve_set_step_dist(struct stepper_kinematics *sk, double step_dist)
 {
-    sk->tq = tq;
     sk->step_dist = step_dist;
-}
-
-struct trapq * __visible
-itersolve_get_trapq(struct stepper_kinematics *sk)
-{
-    return sk->tq;
 }
 
 double __visible
