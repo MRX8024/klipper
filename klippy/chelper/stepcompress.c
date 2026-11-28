@@ -14,7 +14,6 @@
 // This code is written in C (instead of python) for processing
 // efficiency - the repetitive integer math is vastly faster in C.
 
-#include <math.h> // sqrt
 #include <stddef.h> // offsetof
 #include <stdint.h> // uint32_t
 #include <stdio.h> // fprintf
@@ -22,7 +21,6 @@
 #include <string.h> // memset
 #include "compiler.h" // DIV_ROUND_UP
 #include "pyhelper.h" // errorf
-#include "serialqueue.h" // struct queue_message
 #include "stepcompress.h" // stepcompress_alloc
 
 #define CHECK_LINES 1
@@ -41,18 +39,14 @@ struct stepcompress {
     // Internal tracking
     uint32_t max_error;
     double mcu_time_offset, mcu_freq, last_step_print_time;
-    // Message generation
+    // Step output
     uint64_t last_step_clock;
-    struct list_head *msg_queue;
+    struct list_head *steps_list;
     uint32_t oid;
-    int32_t queue_step_msgtag, set_next_step_dir_msgtag;
-    int sdir, invert_sdir;
+    int sdir;
     // Step+dir+step filter
     uint64_t next_step_clock;
     int next_step_dir;
-    // History tracking
-    int64_t last_position;
-    struct list_head history_list;
 };
 
 // Parameters of a single queue_step command
@@ -60,15 +54,6 @@ struct step_move {
     uint64_t interval;
     uint16_t count;
     int16_t add;
-};
-
-// Storage for internal history of recently sent queue_step commands
-struct history_steps {
-    struct list_node node;
-    uint64_t first_clock, last_clock;
-    int64_t start_position;
-    uint64_t interval;
-    int step_count, add;
 };
 
 
@@ -253,51 +238,21 @@ check_line(struct stepcompress *sc, struct step_move move)
 
 // Allocate a new 'stepcompress' object
 struct stepcompress *
-stepcompress_alloc(struct list_head *msg_queue)
+stepcompress_alloc(struct list_head *steps_list)
 {
     struct stepcompress *sc = malloc(sizeof(*sc));
     memset(sc, 0, sizeof(*sc));
-    list_init(&sc->history_list);
     sc->sdir = -1;
-    sc->msg_queue = msg_queue;
+    sc->steps_list = steps_list;
     return sc;
 }
 
-// Fill message id information
-void __visible
-stepcompress_fill(struct stepcompress *sc, uint32_t oid, uint32_t max_error
-                  , int32_t queue_step_msgtag, int32_t set_next_step_dir_msgtag)
+// Fill oid and maximum step time error
+void
+stepcompress_fill(struct stepcompress *sc, uint32_t oid, uint32_t max_error)
 {
     sc->oid = oid;
     sc->max_error = max_error;
-    sc->queue_step_msgtag = queue_step_msgtag;
-    sc->set_next_step_dir_msgtag = set_next_step_dir_msgtag;
-}
-
-// Set the inverted stepper direction flag
-void __visible
-stepcompress_set_invert_sdir(struct stepcompress *sc, uint32_t invert_sdir)
-{
-    invert_sdir = !!invert_sdir;
-    if (invert_sdir != sc->invert_sdir) {
-        sc->invert_sdir = invert_sdir;
-        if (sc->sdir >= 0)
-            sc->sdir ^= 1;
-    }
-}
-
-// Expire the stepcompress history older than the given clock
-void
-stepcompress_history_expire(struct stepcompress *sc, uint64_t end_clock)
-{
-    while (!list_empty(&sc->history_list)) {
-        struct history_steps *hs = list_last_entry(
-            &sc->history_list, struct history_steps, node);
-        if (hs->last_clock > end_clock)
-            break;
-        list_del(&hs->node);
-        free(hs);
-    }
 }
 
 // Free memory associated with a 'stepcompress' object
@@ -307,14 +262,7 @@ stepcompress_free(struct stepcompress *sc)
     if (!sc)
         return;
     free(sc->queue);
-    stepcompress_history_expire(sc, UINT64_MAX);
     free(sc);
-}
-
-uint32_t
-stepcompress_get_oid(struct stepcompress *sc)
-{
-    return sc->oid;
 }
 
 int
@@ -341,10 +289,7 @@ stepcompress_set_time(struct stepcompress *sc
     calc_last_step_print_time(sc);
 }
 
-// Maximium clock delta between messages in the queue
-#define CLOCK_DIFF_MAX (3<<28)
-
-// Helper to create a queue_step command from a 'struct step_move'
+// Helper to output a 'struct steps' from a 'struct step_move'
 static void
 add_move(struct stepcompress *sc, struct step_move *move)
 {
@@ -354,27 +299,15 @@ add_move(struct stepcompress *sc, struct step_move *move)
     uint32_t ticks = move->add*addfactor + interval32*(move->count-1);
     uint64_t last_clock = first_clock + ticks;
 
-    // Create and queue a queue_step command
-    uint32_t msg[5] = {
-        sc->queue_step_msgtag, sc->oid, interval32, move->count, move->add
-    };
-    struct queue_message *qm = message_alloc_and_encode(msg, 5);
-    qm->min_clock = qm->req_clock = sc->last_step_clock;
-    if (move->count == 1 && first_clock >= sc->last_step_clock + CLOCK_DIFF_MAX)
-        qm->req_clock = first_clock;
-    list_add_tail(&qm->node, sc->msg_queue);
+    struct steps *s = malloc(sizeof(*s));
+    s->first_clock = first_clock;
+    s->last_clock = last_clock;
+    s->start_position = 0;
+    s->interval = move->interval;
+    s->add = move->add;
+    s->step_count = sc->sdir ? move->count : -move->count;
+    list_add_tail(&s->node, sc->steps_list);
     sc->last_step_clock = last_clock;
-
-    // Create and store move in history tracking
-    struct history_steps *hs = malloc(sizeof(*hs));
-    hs->first_clock = first_clock;
-    hs->last_clock = last_clock;
-    hs->start_position = sc->last_position;
-    hs->interval = move->interval;
-    hs->add = move->add;
-    hs->step_count = sc->sdir ? move->count : -move->count;
-    sc->last_position += hs->step_count;
-    list_add_head(&hs->node, &sc->history_list);
 }
 
 // Convert previously scheduled steps into commands for the mcu
@@ -411,7 +344,7 @@ stepcompress_flush_far(struct stepcompress *sc, uint64_t abs_step_clock)
     return 0;
 }
 
-// Send the set_next_step_dir command
+// Flush queued steps on a direction change
 static int
 set_next_step_dir(struct stepcompress *sc, int sdir)
 {
@@ -421,12 +354,6 @@ set_next_step_dir(struct stepcompress *sc, int sdir)
     if (ret)
         return ret;
     sc->sdir = sdir;
-    uint32_t msg[3] = {
-        sc->set_next_step_dir_msgtag, sc->oid, sdir ^ sc->invert_sdir
-    };
-    struct queue_message *qm = message_alloc_and_encode(msg, 3);
-    qm->req_clock = sc->last_step_clock;
-    list_add_tail(&qm->node, sc->msg_queue);
     return 0;
 }
 
@@ -557,7 +484,7 @@ stepcompress_flush(struct stepcompress *sc, uint64_t move_clock)
 }
 
 // Reset the internal state of the stepcompress object
-int __visible
+int
 stepcompress_reset(struct stepcompress *sc, uint64_t last_step_clock)
 {
     int ret = stepcompress_flush(sc, UINT64_MAX);
@@ -567,76 +494,4 @@ stepcompress_reset(struct stepcompress *sc, uint64_t last_step_clock)
     sc->sdir = -1;
     calc_last_step_print_time(sc);
     return 0;
-}
-
-// Set last_position in the stepcompress object
-int __visible
-stepcompress_set_last_position(struct stepcompress *sc, uint64_t clock
-                               , int64_t last_position)
-{
-    int ret = stepcompress_flush(sc, UINT64_MAX);
-    if (ret)
-        return ret;
-    sc->last_position = last_position;
-
-    // Add a marker to the history list
-    struct history_steps *hs = malloc(sizeof(*hs));
-    memset(hs, 0, sizeof(*hs));
-    hs->first_clock = hs->last_clock = clock;
-    hs->start_position = last_position;
-    list_add_head(&hs->node, &sc->history_list);
-    return 0;
-}
-
-// Search history of moves to find a past position at a given clock
-int64_t __visible
-stepcompress_find_past_position(struct stepcompress *sc, uint64_t clock)
-{
-    int64_t last_position = sc->last_position;
-    struct history_steps *hs;
-    list_for_each_entry(hs, &sc->history_list, node) {
-        if (clock < hs->first_clock) {
-            last_position = hs->start_position;
-            continue;
-        }
-        if (clock >= hs->last_clock)
-            return hs->start_position + hs->step_count;
-        int32_t interval = hs->interval, add = hs->add;
-        int32_t ticks = (int32_t)(clock - hs->first_clock) + interval, offset;
-        if (!add) {
-            offset = ticks / interval;
-        } else {
-            // Solve for "count" using quadratic formula
-            double a = .5 * add, b = interval - .5 * add, c = -ticks;
-            offset = (sqrt(b*b - 4*a*c) - b) / (2. * a);
-        }
-        if (hs->step_count < 0)
-            return hs->start_position - offset;
-        return hs->start_position + offset;
-    }
-    return last_position;
-}
-
-// Return history of queue_step commands
-int __visible
-stepcompress_extract_old(struct stepcompress *sc, struct pull_history_steps *p
-                         , int max, uint64_t start_clock, uint64_t end_clock)
-{
-    int res = 0;
-    struct history_steps *hs;
-    list_for_each_entry(hs, &sc->history_list, node) {
-        if (start_clock >= hs->last_clock || res >= max)
-            break;
-        if (end_clock <= hs->first_clock)
-            continue;
-        p->first_clock = hs->first_clock;
-        p->last_clock = hs->last_clock;
-        p->start_position = hs->start_position;
-        p->step_count = hs->step_count;
-        p->interval = hs->interval;
-        p->add = hs->add;
-        p++;
-        res++;
-    }
-    return res;
 }

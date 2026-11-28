@@ -29,7 +29,7 @@ OTHER_FILES = [
     'itersolve.h', 'pyhelper.h', 'trapq.h', 'pollreactor.h', 'msgblock.h'
 ]
 
-defs_stepcompress = """
+defs_steppersync = """
     struct pull_history_steps {
         uint64_t first_clock, last_clock;
         int64_t start_position;
@@ -37,23 +37,20 @@ defs_stepcompress = """
         int step_count, add;
     };
 
-    void stepcompress_fill(struct stepcompress *sc, uint32_t oid
+    void syncemitter_step_fill(struct syncemitter *se, uint32_t oid
         , uint32_t max_error, int32_t queue_step_msgtag
         , int32_t set_next_step_dir_msgtag);
-    void stepcompress_set_invert_sdir(struct stepcompress *sc
+    void syncemitter_step_set_invert_sdir(struct syncemitter *se
         , uint32_t invert_sdir);
-    int stepcompress_reset(struct stepcompress *sc, uint64_t last_step_clock);
-    int stepcompress_set_last_position(struct stepcompress *sc
+    int syncemitter_step_reset(struct syncemitter *se
+        , uint64_t last_step_clock);
+    int syncemitter_step_set_last_position(struct syncemitter *se
         , uint64_t clock, int64_t last_position);
-    int64_t stepcompress_find_past_position(struct stepcompress *sc
+    int64_t syncemitter_step_find_past_position(struct syncemitter *se
         , uint64_t clock);
-    int stepcompress_extract_old(struct stepcompress *sc
+    int syncemitter_step_extract_old(struct syncemitter *se
         , struct pull_history_steps *p, int max
         , uint64_t start_clock, uint64_t end_clock);
-"""
-
-defs_steppersync = """
-    struct stepcompress *syncemitter_get_stepcompress(struct syncemitter *se);
     void syncemitter_set_stepper_kinematics(struct syncemitter *se
         , struct stepper_kinematics *sk);
     struct stepper_kinematics *syncemitter_get_stepper_kinematics(
@@ -234,8 +231,8 @@ defs_std = """
 """
 
 defs_all = [
-    defs_pyhelper, defs_serialqueue, defs_std, defs_stepcompress,
-    defs_steppersync, defs_itersolve, defs_trapq, defs_trdispatch,
+    defs_pyhelper, defs_serialqueue, defs_std, defs_steppersync,
+    defs_itersolve, defs_trapq, defs_trdispatch,
     defs_kin_cartesian, defs_kin_corexy, defs_kin_corexz, defs_kin_delta,
     defs_kin_deltesian, defs_kin_polar, defs_kin_rotary_delta, defs_kin_winch,
     defs_kin_extruder, defs_kin_shaper, defs_kin_idex,

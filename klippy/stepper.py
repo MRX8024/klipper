@@ -47,9 +47,8 @@ class MCU_stepper:
         motion_queuing = printer.load_object(config, 'motion_queuing')
         self._syncemitter = motion_queuing.allocate_syncemitter(mcu, self._name)
         ffi_main, ffi_lib = chelper.get_ffi()
-        self._stepqueue = ffi_lib.syncemitter_get_stepcompress(
-            self._syncemitter)
-        ffi_lib.stepcompress_set_invert_sdir(self._stepqueue, self._invert_dir)
+        ffi_lib.syncemitter_step_set_invert_sdir(self._syncemitter,
+                                                 self._invert_dir)
         self._stepper_kinematics = None
         self._syncemitter_check_active = ffi_lib.syncemitter_check_active
         self._trapq = ffi_main.NULL
@@ -127,8 +126,9 @@ class MCU_stepper:
             "stepper_position oid=%c pos=%i", oid=self._oid)
         max_error_ticks = self._mcu.seconds_to_clock(MAX_STEPCOMPRESS_ERROR)
         ffi_main, ffi_lib = chelper.get_ffi()
-        ffi_lib.stepcompress_fill(self._stepqueue, self._oid, max_error_ticks,
-                                  step_cmd_tag, dir_cmd_tag)
+        ffi_lib.syncemitter_step_fill(self._syncemitter, self._oid,
+                                      max_error_ticks, step_cmd_tag,
+                                      dir_cmd_tag)
     def get_oid(self):
         return self._oid
     def get_step_dist(self):
@@ -149,7 +149,8 @@ class MCU_stepper:
             return
         self._invert_dir = invert_dir
         ffi_main, ffi_lib = chelper.get_ffi()
-        ffi_lib.stepcompress_set_invert_sdir(self._stepqueue, invert_dir)
+        ffi_lib.syncemitter_step_set_invert_sdir(self._syncemitter,
+                                                 invert_dir)
         self._mcu.get_printer().send_event("stepper:set_dir_inverted", self)
     def calc_position_from_coord(self, coord):
         ffi_main, ffi_lib = chelper.get_ffi()
@@ -178,15 +179,16 @@ class MCU_stepper:
     def get_past_mcu_position(self, print_time):
         clock = self._mcu.print_time_to_clock(print_time)
         ffi_main, ffi_lib = chelper.get_ffi()
-        pos = ffi_lib.stepcompress_find_past_position(self._stepqueue, clock)
+        pos = ffi_lib.syncemitter_step_find_past_position(self._syncemitter,
+                                                          clock)
         return int(pos)
     def mcu_to_commanded_position(self, mcu_pos):
         return mcu_pos * self._step_dist - self._mcu_position_offset
     def dump_steps(self, count, start_clock, end_clock):
         ffi_main, ffi_lib = chelper.get_ffi()
         data = ffi_main.new('struct pull_history_steps[]', count)
-        count = ffi_lib.stepcompress_extract_old(self._stepqueue, data, count,
-                                                 start_clock, end_clock)
+        count = ffi_lib.syncemitter_step_extract_old(
+            self._syncemitter, data, count, start_clock, end_clock)
         return (data, count)
     def get_stepper_kinematics(self):
         return self._stepper_kinematics
@@ -203,7 +205,7 @@ class MCU_stepper:
         return old_sk
     def note_homing_end(self):
         ffi_main, ffi_lib = chelper.get_ffi()
-        ret = ffi_lib.stepcompress_reset(self._stepqueue, 0)
+        ret = ffi_lib.syncemitter_step_reset(self._syncemitter, 0)
         if ret:
             raise error("Internal error in stepcompress")
         data = (self._reset_cmd_tag, self._oid, 0)
@@ -219,8 +221,8 @@ class MCU_stepper:
         print_time = self._mcu.estimated_print_time(params['#receive_time'])
         clock = self._mcu.print_time_to_clock(print_time)
         ffi_main, ffi_lib = chelper.get_ffi()
-        ret = ffi_lib.stepcompress_set_last_position(self._stepqueue, clock,
-                                                     last_pos)
+        ret = ffi_lib.syncemitter_step_set_last_position(self._syncemitter,
+                                                         clock, last_pos)
         if ret:
             raise error("Internal error in stepcompress")
         self._set_mcu_position(last_pos)

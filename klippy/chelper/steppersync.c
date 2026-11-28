@@ -11,6 +11,7 @@
 // mcu step queue is ordered between steppers so that no stepper
 // starves the other steppers of space in the mcu step queue.
 
+#include <math.h> // sqrt
 #include <pthread.h> // pthread_mutex_lock
 #include <stddef.h> // offsetof
 #include <stdlib.h> // malloc
@@ -46,14 +47,15 @@ struct syncemitter {
     uint64_t bg_flush_clock, bg_clear_history_clock;
     int32_t bg_result;
     double last_commanded_pos;
+    // Step message generation
+    struct list_head steps_list;
+    uint32_t oid;
+    int32_t queue_step_msgtag, set_next_step_dir_msgtag;
+    int invert_sdir, mcu_sdir;
+    // Step history tracking
+    int64_t last_position;
+    struct list_head history_list;
 };
-
-// Return this emitters 'struct stepcompress' (or NULL if not allocated)
-struct stepcompress * __visible
-syncemitter_get_stepcompress(struct syncemitter *se)
-{
-    return se->sc;
-}
 
 // Store a reference to stepper_kinematics
 void __visible
@@ -132,6 +134,175 @@ syncemitter_queue_msg(struct syncemitter *se, uint64_t req_clock
     list_add_tail(&qm->node, &se->msg_queue);
 }
 
+// Create mcu commands for new steps and move them to the history list
+static void
+se_queue_steps(struct syncemitter *se)
+{
+    while (!list_empty(&se->steps_list)) {
+        struct steps *s = list_first_entry(&se->steps_list, struct steps
+                                           , node);
+        list_del(&s->node);
+        uint64_t last_step_clock = s->first_clock - s->interval;
+        int count = s->step_count < 0 ? -s->step_count : s->step_count;
+        int mcu_sdir = (s->step_count > 0) ^ se->invert_sdir;
+        if (mcu_sdir != se->mcu_sdir) {
+            // Queue a set_next_step_dir command
+            se->mcu_sdir = mcu_sdir;
+            uint32_t msg[3] = {
+                se->set_next_step_dir_msgtag, se->oid, mcu_sdir
+            };
+            struct queue_message *qm = message_alloc_and_encode(msg, 3);
+            qm->req_clock = last_step_clock;
+            list_add_tail(&qm->node, &se->msg_queue);
+        }
+        // Queue a queue_step command
+        uint32_t msg[5] = {
+            se->queue_step_msgtag, se->oid, s->interval, count, s->add
+        };
+        struct queue_message *qm = message_alloc_and_encode(msg, 5);
+        qm->min_clock = qm->req_clock = last_step_clock;
+        if (count == 1 && s->first_clock >= last_step_clock + CLOCK_DIFF_MAX)
+            qm->req_clock = s->first_clock;
+        list_add_tail(&qm->node, &se->msg_queue);
+        // Store in history
+        s->start_position = se->last_position;
+        se->last_position += s->step_count;
+        list_add_head(&s->node, &se->history_list);
+    }
+}
+
+// Expire the step history older than the given clock
+static void
+se_history_expire(struct syncemitter *se, uint64_t end_clock)
+{
+    while (!list_empty(&se->history_list)) {
+        struct steps *s = list_last_entry(&se->history_list, struct steps
+                                          , node);
+        if (s->last_clock > end_clock)
+            break;
+        list_del(&s->node);
+        free(s);
+    }
+}
+
+// Fill stepper message id information
+void __visible
+syncemitter_step_fill(struct syncemitter *se, uint32_t oid, uint32_t max_error
+                      , int32_t queue_step_msgtag
+                      , int32_t set_next_step_dir_msgtag)
+{
+    pthread_mutex_lock(&se->lock);
+    stepcompress_fill(se->sc, oid, max_error);
+    se->oid = oid;
+    se->queue_step_msgtag = queue_step_msgtag;
+    se->set_next_step_dir_msgtag = set_next_step_dir_msgtag;
+    pthread_mutex_unlock(&se->lock);
+}
+
+// Set the inverted stepper direction flag
+void __visible
+syncemitter_step_set_invert_sdir(struct syncemitter *se, uint32_t invert_sdir)
+{
+    pthread_mutex_lock(&se->lock);
+    se->invert_sdir = !!invert_sdir;
+    pthread_mutex_unlock(&se->lock);
+}
+
+// Flush pending steps and reset the step clock
+int __visible
+syncemitter_step_reset(struct syncemitter *se, uint64_t last_step_clock)
+{
+    pthread_mutex_lock(&se->lock);
+    int ret = stepcompress_reset(se->sc, last_step_clock);
+    se_queue_steps(se);
+    se->mcu_sdir = -1;
+    pthread_mutex_unlock(&se->lock);
+    return ret;
+}
+
+// Flush pending steps and set the last stepper position
+int __visible
+syncemitter_step_set_last_position(struct syncemitter *se, uint64_t clock
+                                   , int64_t last_position)
+{
+    pthread_mutex_lock(&se->lock);
+    int ret = stepcompress_flush(se->sc, UINT64_MAX);
+    se_queue_steps(se);
+    if (!ret) {
+        se->last_position = last_position;
+        // Add a marker to the history list
+        struct steps *s = malloc(sizeof(*s));
+        memset(s, 0, sizeof(*s));
+        s->first_clock = s->last_clock = clock;
+        s->start_position = last_position;
+        list_add_head(&s->node, &se->history_list);
+    }
+    pthread_mutex_unlock(&se->lock);
+    return ret;
+}
+
+// Search history of moves to find a past position at a given clock
+int64_t __visible
+syncemitter_step_find_past_position(struct syncemitter *se, uint64_t clock)
+{
+    pthread_mutex_lock(&se->lock);
+    int64_t res = se->last_position;
+    struct steps *s;
+    list_for_each_entry(s, &se->history_list, node) {
+        if (clock < s->first_clock) {
+            res = s->start_position;
+            continue;
+        }
+        if (clock >= s->last_clock) {
+            res = s->start_position + s->step_count;
+            break;
+        }
+        int32_t interval = s->interval, add = s->add;
+        int32_t ticks = (int32_t)(clock - s->first_clock) + interval, offset;
+        if (!add) {
+            offset = ticks / interval;
+        } else {
+            // Solve for "count" using quadratic formula
+            double a = .5 * add, b = interval - .5 * add, c = -ticks;
+            offset = (sqrt(b*b - 4*a*c) - b) / (2. * a);
+        }
+        if (s->step_count < 0)
+            res = s->start_position - offset;
+        else
+            res = s->start_position + offset;
+        break;
+    }
+    pthread_mutex_unlock(&se->lock);
+    return res;
+}
+
+// Return history of queue_step commands
+int __visible
+syncemitter_step_extract_old(struct syncemitter *se
+                             , struct pull_history_steps *p, int max
+                             , uint64_t start_clock, uint64_t end_clock)
+{
+    pthread_mutex_lock(&se->lock);
+    int res = 0;
+    struct steps *s;
+    list_for_each_entry(s, &se->history_list, node) {
+        if (start_clock >= s->last_clock || res >= max)
+            break;
+        if (end_clock <= s->first_clock)
+            continue;
+        p->first_clock = s->first_clock;
+        p->last_clock = s->last_clock;
+        p->start_position = s->start_position;
+        p->step_count = s->step_count;
+        p->interval = s->interval;
+        p->add = s->add;
+        p++;
+        res++;
+    }
+    pthread_mutex_unlock(&se->lock);
+    return res;
+}
+
 // Generate steps (via itersolve) and flush
 static int32_t
 se_generate_steps(struct syncemitter *se)
@@ -150,10 +321,11 @@ se_generate_steps(struct syncemitter *se)
         return ret;
     // Flush steps
     ret = stepcompress_flush(se->sc, flush_clock);
+    se_queue_steps(se);
     if (ret)
         return ret;
     // Clear history
-    stepcompress_history_expire(se->sc, clear_history_clock);
+    se_history_expire(se, clear_history_clock);
     return 0;
 }
 
@@ -225,14 +397,17 @@ syncemitter_alloc(char name[16], int alloc_stepcompress)
     struct syncemitter *se = malloc(sizeof(*se));
     memset(se, 0, sizeof(*se));
     list_init(&se->msg_queue);
+    list_init(&se->steps_list);
+    list_init(&se->history_list);
+    se->mcu_sdir = -1;
     strncpy(se->name, name, sizeof(se->name));
     se->name[sizeof(se->name)-1] = '\0';
-    if (!alloc_stepcompress)
-        return se;
-    se->sc = stepcompress_alloc(&se->msg_queue);
     int ret = pthread_mutex_init(&se->lock, NULL);
     if (ret)
         goto fail;
+    if (!alloc_stepcompress)
+        return se;
+    se->sc = stepcompress_alloc(&se->steps_list);
     ret = pthread_cond_init(&se->cond, NULL);
     if (ret)
         goto fail;
@@ -263,6 +438,7 @@ syncemitter_free(struct syncemitter *se)
             report_errno("se pthread_join", ret);
         stepcompress_free(se->sc);
     }
+    se_history_expire(se, UINT64_MAX);
     message_queue_free(&se->msg_queue);
     free(se);
 }

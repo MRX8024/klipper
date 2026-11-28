@@ -3,8 +3,27 @@
 
 #include <stdint.h> // uint64_t
 
+struct pull_history_steps {
+    uint64_t first_clock, last_clock;
+    int64_t start_position;
+    uint64_t interval;
+    int step_count, add;
+};
+
 struct syncemitter;
-struct stepcompress *syncemitter_get_stepcompress(struct syncemitter *se);
+void syncemitter_step_fill(struct syncemitter *se, uint32_t oid
+                           , uint32_t max_error, int32_t queue_step_msgtag
+                           , int32_t set_next_step_dir_msgtag);
+void syncemitter_step_set_invert_sdir(struct syncemitter *se
+                                      , uint32_t invert_sdir);
+int syncemitter_step_reset(struct syncemitter *se, uint64_t last_step_clock);
+int syncemitter_step_set_last_position(struct syncemitter *se, uint64_t clock
+                                       , int64_t last_position);
+int64_t syncemitter_step_find_past_position(struct syncemitter *se
+                                            , uint64_t clock);
+int syncemitter_step_extract_old(struct syncemitter *se
+                                 , struct pull_history_steps *p, int max
+                                 , uint64_t start_clock, uint64_t end_clock);
 void syncemitter_set_stepper_kinematics(struct syncemitter *se
                                         , struct stepper_kinematics *sk);
 struct stepper_kinematics *syncemitter_get_stepper_kinematics(
