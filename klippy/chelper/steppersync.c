@@ -29,9 +29,14 @@
  * SyncEmitter - message generation for each stepper
  ****************************************************************/
 
+struct steppersync;
+static void steppersync_note_done(struct steppersync *ss
+                                  , struct syncemitter *failed_se);
+
 struct syncemitter {
     // List node for storage in steppersync list
     struct list_node ss_node;
+    struct steppersync *ss;
     // Transmit message queue
     struct list_head msg_queue;
     // Thread for step generation
@@ -46,7 +51,6 @@ struct syncemitter {
     int have_work;
     double bg_gen_steps_time;
     uint64_t bg_flush_clock, bg_clear_history_clock;
-    int32_t bg_result;
     double last_commanded_pos;
     // Step message generation
     struct list_head steps_list;
@@ -367,11 +371,15 @@ se_background_thread(void *data)
         if (!ret)
             se_history_expire(se, se->bg_clear_history_clock);
         se->last_commanded_pos = pos;
-        se->bg_result = ret;
         if (ret)
             errorf("Error in syncemitter '%s' step generation", se->name);
         se->have_work = 0;
         pthread_cond_signal(&se->cond);
+        pthread_mutex_unlock(&se->lock);
+
+        // Transmit messages if this is the last emitter on the mcu
+        steppersync_note_done(se->ss, ret ? se : NULL);
+        pthread_mutex_lock(&se->lock);
     }
     pthread_mutex_unlock(&se->lock);
 
@@ -394,20 +402,6 @@ se_start_gen_steps(struct syncemitter *se, double gen_steps_time
     se->have_work = 1;
     pthread_mutex_unlock(&se->lock);
     pthread_cond_signal(&se->cond);
-}
-
-// Wait for background thread to complete last step generation request
-static int32_t
-se_finalize_gen_steps(struct syncemitter *se)
-{
-    if (!se->sc || !se->sk)
-        return 0;
-    pthread_mutex_lock(&se->lock);
-    while (se->have_work)
-        pthread_cond_wait(&se->cond, &se->lock);
-    int32_t res = se->bg_result;
-    pthread_mutex_unlock(&se->lock);
-    return res;
 }
 
 // Allocate syncemitter and start thread
@@ -471,6 +465,7 @@ syncemitter_free(struct syncemitter *se)
 struct steppersync {
     // List node for storage in steppersyncmgr list
     struct list_node ssm_node;
+    struct steppersyncmgr *ssm;
     // Serial port
     struct serialqueue *sq;
     struct command_queue *cq;
@@ -481,6 +476,9 @@ struct steppersync {
     // Storage for list of pending move clocks
     uint64_t *move_clocks;
     int num_move_clocks;
+    // Step generation pass tracking, protected by the ssm lock
+    uint64_t flush_clock;
+    int pending_count, have_error;
 };
 
 // Allocate a new syncemitter instance
@@ -489,8 +487,10 @@ steppersync_alloc_syncemitter(struct steppersync *ss, char name[16]
                               , int alloc_stepcompress)
 {
     struct syncemitter *se = syncemitter_alloc(name, alloc_stepcompress);
-    if (se)
+    if (se) {
+        se->ss = ss;
         list_add_tail(&se->ss_node, &ss->se_list);
+    }
     return se;
 }
 
@@ -552,6 +552,11 @@ heap_replace(struct steppersync *ss, uint64_t req_clock)
 static void
 steppersync_flush(struct steppersync *ss, uint64_t move_clock)
 {
+    struct syncemitter *se;
+    list_for_each_entry(se, &ss->se_list, ss_node) {
+        pthread_mutex_lock(&se->lock);
+    }
+
     // Order commands by the reqclock of each pending command
     struct list_head msgs;
     list_init(&msgs);
@@ -587,6 +592,10 @@ steppersync_flush(struct steppersync *ss, uint64_t move_clock)
         list_add_tail(&qm->node, &msgs);
     }
 
+    list_for_each_entry(se, &ss->se_list, ss_node) {
+        pthread_mutex_unlock(&se->lock);
+    }
+
     // Transmit commands
     if (!list_empty(&msgs))
         serialqueue_send_batch(ss->sq, ss->cq, &msgs);
@@ -599,7 +608,42 @@ steppersync_flush(struct steppersync *ss, uint64_t move_clock)
 
 struct steppersyncmgr {
     struct list_head ss_list;
+    pthread_mutex_t lock; // protects variables below
+    pthread_cond_t cond;
+    int pending_count;
+    struct syncemitter *failed_se;
 };
+
+// The last syncemitter to finish on an mcu transmits its messages
+static void
+steppersync_note_done(struct steppersync *ss, struct syncemitter *failed_se)
+{
+    struct steppersyncmgr *ssm = ss->ssm;
+    pthread_mutex_lock(&ssm->lock);
+    if (failed_se) {
+        ss->have_error = 1;
+        ssm->failed_se = failed_se;
+    }
+    int is_last = !--ss->pending_count;
+    int have_error = ss->have_error;
+    pthread_mutex_unlock(&ssm->lock);
+    if (!is_last)
+        return;
+    if (!have_error)
+        steppersync_flush(ss, ss->flush_clock);
+    pthread_mutex_lock(&ssm->lock);
+    if (!--ssm->pending_count)
+        pthread_cond_broadcast(&ssm->cond);
+    pthread_mutex_unlock(&ssm->lock);
+}
+
+// Wait for the step generation pass to complete
+static void
+ssm_wait_idle(struct steppersyncmgr *ssm)
+{
+    while (ssm->pending_count)
+        pthread_cond_wait(&ssm->cond, &ssm->lock);
+}
 
 // Allocate a new 'steppersyncmgr' object
 struct steppersyncmgr * __visible
@@ -608,6 +652,14 @@ steppersyncmgr_alloc(void)
     struct steppersyncmgr *ssm = malloc(sizeof(*ssm));
     memset(ssm, 0, sizeof(*ssm));
     list_init(&ssm->ss_list);
+    int ret = pthread_mutex_init(&ssm->lock, NULL);
+    if (!ret)
+        ret = pthread_cond_init(&ssm->cond, NULL);
+    if (ret) {
+        report_errno("ssm alloc", ret);
+        free(ssm);
+        return NULL;
+    }
     return ssm;
 }
 
@@ -617,6 +669,9 @@ steppersyncmgr_free(struct steppersyncmgr *ssm)
 {
     if (!ssm)
         return;
+    pthread_mutex_lock(&ssm->lock);
+    ssm_wait_idle(ssm);
+    pthread_mutex_unlock(&ssm->lock);
     while (!list_empty(&ssm->ss_list)) {
         struct steppersync *ss = list_first_entry(
             &ssm->ss_list, struct steppersync, ssm_node);
@@ -631,6 +686,8 @@ steppersyncmgr_free(struct steppersyncmgr *ssm)
         }
         free(ss);
     }
+    pthread_cond_destroy(&ssm->cond);
+    pthread_mutex_destroy(&ssm->lock);
     free(ssm);
 }
 
@@ -640,16 +697,22 @@ steppersyncmgr_alloc_steppersync(struct steppersyncmgr *ssm)
 {
     struct steppersync *ss = malloc(sizeof(*ss));
     memset(ss, 0, sizeof(*ss));
+    ss->ssm = ssm;
     list_init(&ss->se_list);
     list_add_tail(&ss->ssm_node, &ssm->ss_list);
     return ss;
 }
 
-// Generate and flush steps
-struct syncemitter * __visible
-steppersyncmgr_gen_steps(struct steppersyncmgr *ssm, double flush_time
-                         , double gen_steps_time, double clear_history_time)
+// Start generating and transmitting steps in the background
+void __visible
+steppersyncmgr_start_gen_steps(struct steppersyncmgr *ssm, double flush_time
+                               , double gen_steps_time
+                               , double clear_history_time)
 {
+    pthread_mutex_lock(&ssm->lock);
+    ssm_wait_idle(ssm);
+    ssm->failed_se = NULL;
+    pthread_mutex_unlock(&ssm->lock);
     struct steppersync *ss;
     // Prepare trapqs for step generation
     list_for_each_entry(ss, &ssm->ss_list, ssm_node) {
@@ -659,28 +722,54 @@ steppersyncmgr_gen_steps(struct steppersyncmgr *ssm, double flush_time
                 trapq_check_sentinels(se->tq);
         }
     }
+    // Setup pass tracking
+    pthread_mutex_lock(&ssm->lock);
+    list_for_each_entry(ss, &ssm->ss_list, ssm_node) {
+        ss->flush_clock = clock_from_time(&ss->ce, flush_time);
+        ss->have_error = 0;
+        ss->pending_count = 0;
+        struct syncemitter *se;
+        list_for_each_entry(se, &ss->se_list, ss_node) {
+            if (se->sc && se->sk)
+                ss->pending_count++;
+        }
+        if (ss->pending_count)
+            ssm->pending_count++;
+    }
+    pthread_mutex_unlock(&ssm->lock);
+    // Transmit messages on mcus without step generation
+    list_for_each_entry(ss, &ssm->ss_list, ssm_node) {
+        if (!ss->pending_count)
+            steppersync_flush(ss, ss->flush_clock);
+    }
     // Start step generation threads
     list_for_each_entry(ss, &ssm->ss_list, ssm_node) {
-        uint64_t flush_clock = clock_from_time(&ss->ce, flush_time);
         uint64_t clear_clock = clock_from_time(&ss->ce, clear_history_time);
         struct syncemitter *se;
         list_for_each_entry(se, &ss->se_list, ss_node) {
-            se_start_gen_steps(se, gen_steps_time, flush_clock, clear_clock);
+            se_start_gen_steps(se, gen_steps_time, ss->flush_clock
+                               , clear_clock);
         }
     }
-    // Wait for step generation threads to complete
-    struct syncemitter *failed_se = NULL;
-    list_for_each_entry(ss, &ssm->ss_list, ssm_node) {
-        struct syncemitter *se;
-        list_for_each_entry(se, &ss->se_list, ss_node) {
-            int32_t ret = se_finalize_gen_steps(se);
-            if (ret)
-                failed_se = se;
-        }
-        if (failed_se)
-            continue;
-        uint64_t flush_clock = clock_from_time(&ss->ce, flush_time);
-        steppersync_flush(ss, flush_clock);
-    }
+}
+
+// Report if a background step generation pass is still in progress
+int __visible
+steppersyncmgr_is_busy(struct steppersyncmgr *ssm)
+{
+    pthread_mutex_lock(&ssm->lock);
+    int busy = ssm->pending_count > 0;
+    pthread_mutex_unlock(&ssm->lock);
+    return busy;
+}
+
+// Wait for the step generation pass and report any failed syncemitter
+struct syncemitter * __visible
+steppersyncmgr_finalize(struct steppersyncmgr *ssm)
+{
+    pthread_mutex_lock(&ssm->lock);
+    ssm_wait_idle(ssm);
+    struct syncemitter *failed_se = ssm->failed_se;
+    pthread_mutex_unlock(&ssm->lock);
     return failed_se;
 }

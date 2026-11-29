@@ -52,9 +52,11 @@ void steppersyncmgr_free(struct steppersyncmgr *ssm);
 struct serialqueue;
 struct steppersync *steppersyncmgr_alloc_steppersync(
     struct steppersyncmgr *ssm);
-struct syncemitter *steppersyncmgr_gen_steps(struct steppersyncmgr *ssm
-                                             , double flush_time
-                                             , double gen_steps_time
-                                             , double clear_history_time);
+void steppersyncmgr_start_gen_steps(struct steppersyncmgr *ssm
+                                    , double flush_time
+                                    , double gen_steps_time
+                                    , double clear_history_time);
+int steppersyncmgr_is_busy(struct steppersyncmgr *ssm);
+struct syncemitter *steppersyncmgr_finalize(struct steppersyncmgr *ssm);
 
 #endif // steppersync.h

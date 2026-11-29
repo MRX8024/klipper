@@ -34,7 +34,9 @@ class PrinterMotionQueuing:
         self.syncemitters = []
         self.syncemitter_to_name = {}
         self.steppersyncs = []
-        self.steppersyncmgr_gen_steps = ffi_lib.steppersyncmgr_gen_steps
+        self.steppersyncmgr_start_gen_steps = (
+            ffi_lib.steppersyncmgr_start_gen_steps)
+        self.steppersyncmgr_finalize = ffi_lib.steppersyncmgr_finalize
         self.steppersync_set_time = ffi_lib.steppersync_set_time
         self.pending_set_times = []
         # History expiration
@@ -160,8 +162,9 @@ class PrinterMotionQueuing:
             self.steppersync_set_time(ss, offset, freq)
         self.pending_set_times = []
         # Generate stepper movement and transmit
-        ret = self.steppersyncmgr_gen_steps(self.steppersyncmgr, flush_time,
+        self.steppersyncmgr_start_gen_steps(self.steppersyncmgr, flush_time,
                                             step_gen_time, clear_history_time)
+        ret = self.steppersyncmgr_finalize(self.steppersyncmgr)
         if ret:
             msg = "Internal error in stepcompress"
             queue_name = self.syncemitter_to_name.get(ret)
