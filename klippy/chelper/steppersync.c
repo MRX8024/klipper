@@ -40,6 +40,7 @@ struct syncemitter {
     struct trapq *tq;
     char name[16];
     pthread_t tid;
+    // The lock is not held while the background thread generates steps
     pthread_mutex_t lock; // protects variables below
     pthread_cond_t cond;
     int have_work;
@@ -57,14 +58,23 @@ struct syncemitter {
     struct list_head history_list;
 };
 
+// Wait for the background thread to finish step generation
+static void
+se_wait_idle(struct syncemitter *se)
+{
+    while (se->have_work > 0)
+        pthread_cond_wait(&se->cond, &se->lock);
+}
+
 // Store a reference to stepper_kinematics
 void __visible
 syncemitter_set_stepper_kinematics(struct syncemitter *se
                                    , struct stepper_kinematics *sk)
 {
-    se->sk = sk;
     double pos = sk ? itersolve_get_commanded_pos(sk) : 0.;
     pthread_mutex_lock(&se->lock);
+    se_wait_idle(se);
+    se->sk = sk;
     se->last_commanded_pos = pos;
     pthread_mutex_unlock(&se->lock);
 }
@@ -81,9 +91,13 @@ void __visible
 syncemitter_set_trapq(struct syncemitter *se, struct trapq *tq
                       , double step_dist)
 {
+    pthread_mutex_lock(&se->lock);
+    se_wait_idle(se);
     se->tq = tq;
-    if (se->sk)
-        itersolve_set_step_dist(se->sk, step_dist);
+    struct stepper_kinematics *sk = se->sk;
+    pthread_mutex_unlock(&se->lock);
+    if (sk)
+        itersolve_set_step_dist(sk, step_dist);
 }
 
 // Report current trapq
@@ -131,7 +145,9 @@ syncemitter_queue_msg(struct syncemitter *se, uint64_t req_clock
 {
     struct queue_message *qm = message_alloc_and_encode(data, len);
     qm->min_clock = qm->req_clock = req_clock;
+    pthread_mutex_lock(&se->lock);
     list_add_tail(&qm->node, &se->msg_queue);
+    pthread_mutex_unlock(&se->lock);
 }
 
 // Create mcu commands for new steps and move them to the history list
@@ -192,6 +208,7 @@ syncemitter_step_fill(struct syncemitter *se, uint32_t oid, uint32_t max_error
                       , int32_t set_next_step_dir_msgtag)
 {
     pthread_mutex_lock(&se->lock);
+    se_wait_idle(se);
     stepcompress_fill(se->sc, oid, max_error);
     se->oid = oid;
     se->queue_step_msgtag = queue_step_msgtag;
@@ -213,6 +230,7 @@ int __visible
 syncemitter_step_reset(struct syncemitter *se, uint64_t last_step_clock)
 {
     pthread_mutex_lock(&se->lock);
+    se_wait_idle(se);
     int ret = stepcompress_reset(se->sc, last_step_clock);
     se_queue_steps(se);
     se->mcu_sdir = -1;
@@ -226,6 +244,7 @@ syncemitter_step_set_last_position(struct syncemitter *se, uint64_t clock
                                    , int64_t last_position)
 {
     pthread_mutex_lock(&se->lock);
+    se_wait_idle(se);
     int ret = stepcompress_flush(se->sc, UINT64_MAX);
     se_queue_steps(se);
     if (!ret) {
@@ -305,28 +324,17 @@ syncemitter_step_extract_old(struct syncemitter *se
 
 // Generate steps (via itersolve) and flush
 static int32_t
-se_generate_steps(struct syncemitter *se)
+se_generate_steps(struct syncemitter *se, double gen_steps_time
+                  , uint64_t flush_clock)
 {
-    if (!se->sc || !se->sk)
-        return 0;
-    double gen_steps_time = se->bg_gen_steps_time;
-    uint64_t flush_clock = se->bg_flush_clock;
-    uint64_t clear_history_clock = se->bg_clear_history_clock;
     // Generate steps
     struct list_head *moves = se->tq ? &se->tq->moves : NULL;
     int32_t ret = itersolve_generate_steps(se->sk, se->sc, moves
                                            , gen_steps_time);
-    se->last_commanded_pos = itersolve_get_commanded_pos(se->sk);
     if (ret)
         return ret;
     // Flush steps
-    ret = stepcompress_flush(se->sc, flush_clock);
-    se_queue_steps(se);
-    if (ret)
-        return ret;
-    // Clear history
-    se_history_expire(se, clear_history_clock);
-    return 0;
+    return stepcompress_flush(se->sc, flush_clock);
 }
 
 // Main background thread for generating steps
@@ -347,8 +355,20 @@ se_background_thread(void *data)
             break;
 
         // Request to generate steps
-        se->bg_result = se_generate_steps(se);
-        if (se->bg_result)
+        double gen_steps_time = se->bg_gen_steps_time;
+        uint64_t flush_clock = se->bg_flush_clock;
+        pthread_mutex_unlock(&se->lock);
+        int32_t ret = se_generate_steps(se, gen_steps_time, flush_clock);
+        double pos = itersolve_get_commanded_pos(se->sk);
+        pthread_mutex_lock(&se->lock);
+
+        // Queue mcu commands and update history
+        se_queue_steps(se);
+        if (!ret)
+            se_history_expire(se, se->bg_clear_history_clock);
+        se->last_commanded_pos = pos;
+        se->bg_result = ret;
+        if (ret)
             errorf("Error in syncemitter '%s' step generation", se->name);
         se->have_work = 0;
         pthread_cond_signal(&se->cond);
