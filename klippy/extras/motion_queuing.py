@@ -34,9 +34,12 @@ class PrinterMotionQueuing:
         self.syncemitters = []
         self.syncemitter_to_name = {}
         self.steppersyncs = []
+        self.serialqueues = []
         self.steppersyncmgr_start_gen_steps = (
             ffi_lib.steppersyncmgr_start_gen_steps)
+        self.steppersyncmgr_is_busy = ffi_lib.steppersyncmgr_is_busy
         self.steppersyncmgr_finalize = ffi_lib.steppersyncmgr_finalize
+        self.pending_step_gen = None
         self.steppersync_set_time = ffi_lib.steppersync_set_time
         self.pending_set_times = []
         # History expiration
@@ -63,6 +66,12 @@ class PrinterMotionQueuing:
         self.drip_start_times = []
         # Register handlers
         printer.register_event_handler("klippy:shutdown", self._handle_shutdown)
+        printer.register_event_handler("klippy:disconnect",
+                                       self._handle_disconnect)
+    def _handle_disconnect(self):
+        # Step generation threads may still use a serialqueue
+        self.steppersyncmgr_finalize(self.steppersyncmgr)
+        self.serialqueues = []
     # C trapq tracking
     def allocate_trapq(self):
         ffi_main, ffi_lib = chelper.get_ffi()
@@ -70,6 +79,7 @@ class PrinterMotionQueuing:
         self.trapqs.append(trapq)
         return trapq
     def wipe_trapq(self, trapq):
+        self._finalize_step_gen()
         # Expire any remaining movement in the trapq (force to history list)
         self.trapq_finalize_moves(trapq, self.reactor.NEVER, 0.)
     def lookup_trapq_append(self):
@@ -95,6 +105,8 @@ class PrinterMotionQueuing:
         self.syncemitters.append(se)
         return se
     def setup_mcu_movequeue(self, mcu, serialqueue, move_count):
+        # Keep the serialqueue allocated while step generation threads use it
+        self.serialqueues.append(serialqueue)
         # Setup steppersync object for the mcu's main movequeue
         ffi_main, ffi_lib = chelper.get_ffi()
         ss = self._lookup_steppersync(mcu)
@@ -143,7 +155,28 @@ class PrinterMotionQueuing:
     # Flush tracking
     def _handle_shutdown(self):
         self.can_pause = False
+    def _finalize_step_gen(self):
+        # Wait for the background step generation pass to complete
+        while self.pending_step_gen is not None:
+            if (self.can_pause and self.reactor.can_pause()
+                and self.steppersyncmgr_is_busy(self.steppersyncmgr)):
+                self.reactor.pause(self.reactor.monotonic() + 0.001)
+                continue
+            err_details, trapq_free_time, clear_history_time = (
+                self.pending_step_gen)
+            self.pending_step_gen = None
+            ret = self.steppersyncmgr_finalize(self.steppersyncmgr)
+            if ret:
+                msg = "Internal error in stepcompress"
+                err_details["queue_name"] = self.syncemitter_to_name.get(ret)
+                self.printer.invoke_shutdown(msg, err_details)
+                raise self.mcu.error(msg)
+            # Move processed trapq entries to history, expire old history
+            for trapq in self.trapqs:
+                self.trapq_finalize_moves(trapq, trapq_free_time,
+                                          clear_history_time)
     def _advance_flush_time(self, want_flush_time, want_step_gen_time=0.):
+        self._finalize_step_gen()
         flush_time = max(want_flush_time, self.last_flush_time,
                          want_step_gen_time - STEPCOMPRESS_FLUSH_TIME)
         step_gen_time = max(want_step_gen_time, self.last_step_gen_time,
@@ -161,27 +194,18 @@ class PrinterMotionQueuing:
         for ss, offset, freq in self.pending_set_times:
             self.steppersync_set_time(ss, offset, freq)
         self.pending_set_times = []
-        # Generate stepper movement and transmit
+        # Generate stepper movement and transmit in the background
         self.steppersyncmgr_start_gen_steps(self.steppersyncmgr, flush_time,
                                             step_gen_time, clear_history_time)
-        ret = self.steppersyncmgr_finalize(self.steppersyncmgr)
-        if ret:
-            msg = "Internal error in stepcompress"
-            queue_name = self.syncemitter_to_name.get(ret)
-            err_details = {
-                "queue_name": queue_name,
-                "flush_time": flush_time, "step_gen_time": step_gen_time,
-                "last_flush_time": self.last_flush_time,
-                "last_step_gen_time": self.last_step_gen_time,
-                "clear_history_time": clear_history_time }
-            self.printer.invoke_shutdown(msg, err_details)
-            raise self.mcu.error(msg)
+        err_details = {
+            "flush_time": flush_time, "step_gen_time": step_gen_time,
+            "last_flush_time": self.last_flush_time,
+            "last_step_gen_time": self.last_step_gen_time,
+            "clear_history_time": clear_history_time }
+        self.pending_step_gen = (err_details, trapq_free_time,
+                                 clear_history_time)
         self.last_flush_time = flush_time
         self.last_step_gen_time = step_gen_time
-        # Move processed trapq entries to history list, and expire old history
-        for trapq in self.trapqs:
-            self.trapq_finalize_moves(trapq, trapq_free_time,
-                                      clear_history_time)
     def _await_flush_time(self, want_flush_time):
         while 1:
             if self.last_flush_time >= want_flush_time or not self.can_pause:
@@ -196,6 +220,7 @@ class PrinterMotionQueuing:
         flush_time = self.need_step_gen_time
         self._await_flush_time(flush_time)
         self._advance_flush_time(flush_time)
+        self._finalize_step_gen()
     def calc_step_gen_restart(self, est_print_time):
         kin_time = max(est_print_time + MIN_KIN_TIME, self.last_step_gen_time)
         return kin_time + self.kin_flush_delay
