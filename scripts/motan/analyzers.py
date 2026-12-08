@@ -224,7 +224,7 @@ class GenSOSFilter:
         elif self.type == "filtfilt":
             self.sosfilt = sosfiltfilt
         else:
-            amanager.error("Unknown sos type '%s'" % (self.type,))
+            raise amanager.error("Unknown sos type '%s'" % (self.type,))
 
         filter_type = name_parts[3]
         amanager.setup_dataset(self.source)
